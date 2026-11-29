@@ -5,6 +5,7 @@ import pandas as pd
 import streamlit as st
 
 from analyzer import analyze, files_frame, format_size
+from duplicates import DuplicateError, find_duplicates, size_candidates
 from history import compare_scans, list_scans, save_scan
 from history_chart import CHANGE_GRAPH_LIMIT, change_figure
 from scanner import ScanError, scan
@@ -39,6 +40,8 @@ with st.form("scan_folder"):
 if submitted:
     st.session_state.pop("scan_result", None)
     st.session_state.pop("history_save_error", None)
+    st.session_state.pop("duplicate_result", None)
+    st.session_state.pop("duplicate_error", None)
     try:
         with st.spinner("파일 목록을 읽는 중…"):
             result = scan(folder)
@@ -265,3 +268,57 @@ if result is not None:
                         )
                 else:
                     st.caption("용량 변화가 없어 증감 그래프를 표시하지 않습니다.")
+
+    st.divider()
+    st.subheader("중복 파일 찾기")
+    candidates = size_candidates(result.files)
+    st.caption(
+        "분석한 폴더 전체를 대상으로 크기가 같은 파일만 내용을 확인합니다."
+        f" 같은 크기 후보: {len(candidates):,}개"
+    )
+    if st.button("중복 파일 찾기", disabled=not candidates, key="find_duplicates"):
+        st.session_state.pop("duplicate_result", None)
+        st.session_state.pop("duplicate_error", None)
+        try:
+            with st.spinner("후보 파일의 해시를 계산하는 중…"):
+                st.session_state.duplicate_result = find_duplicates(result)
+        except DuplicateError as exc:
+            st.session_state.duplicate_error = str(exc)
+
+    if not candidates:
+        st.info("크기가 같은 파일이 없어 중복 후보가 없습니다.")
+    error = st.session_state.get("duplicate_error")
+    if error is not None:
+        st.error(error)
+    duplicates = st.session_state.get("duplicate_result")
+    if duplicates is not None:
+        checked, groups, file_count = st.columns(3)
+        checked.metric("해시 확인 파일", f"{duplicates.hashed_count:,}개")
+        groups.metric("중복 그룹", f"{len(duplicates.groups):,}개")
+        file_count.metric(
+            "중복 파일", f"{sum(len(group.paths) for group in duplicates.groups):,}개"
+        )
+        if duplicates.is_partial:
+            st.warning(
+                "읽지 못했거나 분석 후 바뀌는 등 확인할 수 없는 후보가 있어 일부 파일만 확인했습니다."
+                " 폴더를 다시 분석한 뒤 확인해 주세요."
+            )
+        if duplicates.skipped_paths:
+            with st.expander(f"확인하지 못한 후보 {len(duplicates.skipped_paths):,}개"):
+                st.dataframe(
+                    pd.DataFrame({"파일": duplicates.skipped_paths}), hide_index=True
+                )
+        if not duplicates.groups:
+            st.info("확인한 후보에서는 중복 그룹을 찾지 못했습니다.")
+        else:
+            rows = [
+                {
+                    "그룹": index,
+                    "파일": path,
+                    "크기": format_size(group.size),
+                }
+                for index, group in enumerate(duplicates.groups, start=1)
+                for path in group.paths
+            ]
+            st.caption("크기와 해시가 같은 파일끼리 같은 그룹으로 표시합니다.")
+            st.dataframe(pd.DataFrame(rows), hide_index=True)
