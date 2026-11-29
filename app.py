@@ -5,7 +5,13 @@ import pandas as pd
 import streamlit as st
 
 from analyzer import analyze, files_frame, format_size
-from duplicates import DuplicateError, find_duplicates, size_candidates
+from duplicates import (
+    DuplicateError,
+    find_duplicates,
+    is_onedrive_path,
+    move_duplicates_to_trash,
+    size_candidates,
+)
 from history import compare_scans, list_scans, save_scan
 from history_chart import CHANGE_GRAPH_LIMIT, change_figure
 from scanner import ScanError, scan
@@ -37,11 +43,21 @@ with st.form("scan_folder"):
     folder = st.text_input("분석할 로컬 폴더", placeholder=r"C:\DiskAnalyzer-Test")
     submitted = st.form_submit_button("폴더 분석 시작", type="primary")
 
+notice = st.session_state.pop("cleanup_notice", None)
+if notice is not None:
+    moved, error = notice
+    if moved:
+        st.success(f"{moved:,}개 파일을 휴지통으로 옮겼습니다.")
+    if error:
+        st.error(error)
+    st.info("현재 파일 목록을 확인하려면 폴더를 다시 분석해 주세요.")
+
 if submitted:
     st.session_state.pop("scan_result", None)
     st.session_state.pop("history_save_error", None)
     st.session_state.pop("duplicate_result", None)
     st.session_state.pop("duplicate_error", None)
+    st.session_state.pop("duplicate_confirmation", None)
     try:
         with st.spinner("파일 목록을 읽는 중…"):
             result = scan(folder)
@@ -276,9 +292,16 @@ if result is not None:
         "분석한 폴더 전체를 대상으로 크기가 같은 파일만 내용을 확인합니다."
         f" 같은 크기 후보: {len(candidates):,}개"
     )
-    if st.button("중복 파일 찾기", disabled=not candidates, key="find_duplicates"):
+    onedrive = is_onedrive_path(result.root)
+    if onedrive:
+        st.warning("OneDrive 동기화 폴더에서는 중복 검사와 휴지통 이동을 사용할 수 없습니다.")
+    if st.button(
+        "중복 파일 찾기", disabled=not candidates or onedrive, key="find_duplicates"
+    ):
         st.session_state.pop("duplicate_result", None)
         st.session_state.pop("duplicate_error", None)
+        st.session_state.pop("duplicate_confirmation", None)
+        st.session_state.pop("duplicate_selection", None)
         try:
             with st.spinner("후보 파일의 해시를 계산하는 중…"):
                 st.session_state.duplicate_result = find_duplicates(result)
@@ -322,3 +345,36 @@ if result is not None:
             ]
             st.caption("크기와 해시가 같은 파일끼리 같은 그룹으로 표시합니다.")
             st.dataframe(pd.DataFrame(rows), hide_index=True)
+
+            selected = tuple(
+                st.multiselect(
+                    "휴지통으로 옮길 파일",
+                    [row["파일"] for row in rows],
+                    key="duplicate_selection",
+                )
+            )
+            selection = set(selected)
+            removes_group = any(selection.issuperset(group.paths) for group in duplicates.groups)
+            sizes = {path: group.size for group in duplicates.groups for path in group.paths}
+            selected_size = format_size(sum(sizes[path] for path in selected))
+            st.write(f"선택한 파일 {len(selected):,}개 · 파일 크기 합계 {selected_size}")
+            if removes_group:
+                st.warning("중복 그룹마다 최소 한 개의 파일을 남겨 주세요.")
+
+            if st.session_state.get("duplicate_confirmation") != selected:
+                st.session_state.pop("duplicate_confirmation", None)
+            if st.button("이동할 파일 확인", disabled=not selected or removes_group or onedrive):
+                st.session_state.duplicate_confirmation = selected
+
+            if st.session_state.get("duplicate_confirmation"):
+                st.warning(f"아래 파일 {len(selected):,}개를 휴지통으로 옮깁니다.")
+                st.dataframe(pd.DataFrame({"이동할 파일": selected}), hide_index=True)
+                if st.button("확인하고 휴지통으로 이동", type="primary", disabled=onedrive):
+                    try:
+                        moved, error = move_duplicates_to_trash(result.root, duplicates, selected)
+                    except DuplicateError as exc:
+                        moved, error = 0, str(exc)
+                    st.session_state.cleanup_notice = (moved, error)
+                    for key in ("scan_result", "duplicate_result", "duplicate_confirmation"):
+                        st.session_state.pop(key, None)
+                    st.rerun()

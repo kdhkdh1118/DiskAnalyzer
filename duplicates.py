@@ -6,8 +6,10 @@ import stat
 import subprocess
 import tempfile
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from send2trash import send2trash
 
 from scanner import FileEntry, ScanResult
 
@@ -30,6 +32,7 @@ class DuplicateResult:
     hashed_count: int
     skipped_paths: tuple[str, ...]
     is_partial: bool
+    file_states: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
 
 
 def size_candidates(files: tuple[FileEntry, ...]) -> tuple[FileEntry, ...]:
@@ -53,7 +56,7 @@ def _safe_relative(path: str) -> bool:
 def _file_state(root: Path, relative_path: str) -> tuple[int, int, int, int] | None:
     try:
         target = root.joinpath(*relative_path.split("/"))
-        if root.is_symlink() or not target.resolve(strict=True).is_relative_to(root):
+        if not target.is_relative_to(root) or target.resolve(strict=True) != target:
             return None
         info = target.lstat()
         if not stat.S_ISREG(info.st_mode):
@@ -84,6 +87,8 @@ def _with_detail(message: str, stderr: str) -> str:
 
 
 def find_duplicates(result: ScanResult) -> DuplicateResult:
+    if is_onedrive_path(result.root):
+        raise DuplicateError("OneDrive 동기화 폴더에서는 중복 파일을 검사하지 않습니다.")
     candidates = size_candidates(result.files)
     if not candidates:
         return DuplicateResult((), 0, 0, (), result.is_partial)
@@ -97,7 +102,9 @@ def find_duplicates(result: ScanResult) -> DuplicateResult:
     available = {}
     states = {}
     for entry in candidates:
-        if _safe_relative(entry.relative_path):
+        if _safe_relative(entry.relative_path) and not is_onedrive_path(
+            result.root / entry.relative_path
+        ):
             state = _file_state(result.root, entry.relative_path)
             if state is not None and state[2] == entry.size:
                 available[entry.relative_path] = entry
@@ -178,4 +185,55 @@ def find_duplicates(result: ScanResult) -> DuplicateResult:
     return DuplicateResult(
         groups, len(candidates), len(hashed), skipped,
         result.is_partial or bool(skipped) or process.returncode != 0,
+        {path: states[path] for group in groups for path in group.paths},
     )
+
+
+def is_onedrive_path(path: Path) -> bool:
+    for name in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        directory = os.environ.get(name)
+        if directory and path.is_relative_to(Path(directory).resolve()):
+            return True
+    return False
+
+
+def move_duplicates_to_trash(
+    root: Path, result: DuplicateResult, selected: tuple[str, ...]
+) -> tuple[int, str | None]:
+    """Move confirmed files and report how many moved if a later move fails."""
+    paths = set(selected)
+    known = {path for group in result.groups for path in group.paths}
+    if not paths or len(paths) != len(selected) or not paths <= known:
+        raise DuplicateError("중복 목록에서 이동할 파일을 다시 선택해 주세요.")
+
+    groups = [group for group in result.groups if paths.intersection(group.paths)]
+    if any(paths.issuperset(group.paths) for group in groups):
+        raise DuplicateError("중복 그룹마다 최소 한 개의 파일을 남겨 주세요.")
+
+    def validate(path: str) -> None:
+        if not _safe_relative(path) or is_onedrive_path(root / path):
+            raise DuplicateError(f"안전하게 이동할 수 없는 경로입니다. ({path})")
+        state = result.file_states.get(path)
+        if state is None or _file_state(root, path) != state:
+            raise DuplicateError(f"파일이 바뀌었거나 사라졌습니다. 다시 분석해 주세요. ({path})")
+
+    # 이동 전에 정리 대상과 남길 파일을 모두 확인한다.
+    keepers = {}
+    for group in groups:
+        retained = tuple(path for path in group.paths if path not in paths)
+        for path in group.paths:
+            validate(path)
+            if path in paths:
+                keepers[path] = retained
+
+    moved = 0
+    for path in selected:
+        try:
+            for retained in keepers[path]:
+                validate(retained)
+            validate(path)
+            send2trash(str(root / path))
+        except (DuplicateError, OSError) as exc:
+            return moved, f"휴지통으로 옮기지 못했습니다. ({path}) {exc}"
+        moved += 1
+    return moved, None

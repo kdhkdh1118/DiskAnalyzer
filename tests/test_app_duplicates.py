@@ -138,6 +138,46 @@ class DuplicateAppTests(unittest.TestCase):
         for name, data in contents.items():
             self.assertEqual((self.root / name).read_bytes(), data)
 
+    @unittest.skipUnless(shutil.which("rclone"), "Rclone is not installed")
+    def test_trash_requires_a_keeper_and_fresh_confirmation(self):
+        for name in ("keep.txt", "copy.txt"):
+            (self.root / name).write_bytes(b"same")
+        self.app.text_input[0].set_value(str(self.root))
+        self.app.button[0].click().run()
+        self.app.button(key="find_duplicates").click().run()
+        self.app.multiselect[0].set_value(["keep.txt", "copy.txt"]).run()
+        self.assertTrue(next(b for b in self.app.button if b.label == "이동할 파일 확인").disabled)
+
+        self.app.multiselect[0].set_value(["copy.txt"]).run()
+        next(b for b in self.app.button if b.label == "이동할 파일 확인").click().run()
+        self.app.multiselect[0].set_value(["keep.txt"]).run()
+        self.assertFalse(any(b.label == "확인하고 휴지통으로 이동" for b in self.app.button))
+
+        self.app.multiselect[0].set_value(["copy.txt"]).run()
+        with patch("duplicates.send2trash") as trash:
+            next(b for b in self.app.button if b.label == "이동할 파일 확인").click().run()
+            trash.assert_not_called()
+            next(b for b in self.app.button if b.label == "확인하고 휴지통으로 이동").click().run()
+        trash.assert_called_once_with(str(self.root / "copy.txt"))
+        self.assertFalse(self.app.exception)
+        self.assertTrue(self.app.success)
+
+    @unittest.skipUnless(shutil.which("rclone"), "Rclone is not installed")
+    def test_trash_blocks_when_the_file_to_keep_changes(self):
+        for name in ("keep.txt", "copy.txt"):
+            (self.root / name).write_bytes(b"same")
+        self.app.text_input[0].set_value(str(self.root))
+        self.app.button[0].click().run()
+        self.app.button(key="find_duplicates").click().run()
+        self.app.multiselect[0].set_value(["copy.txt"]).run()
+        next(b for b in self.app.button if b.label == "이동할 파일 확인").click().run()
+        (self.root / "keep.txt").write_bytes(b"changed")
+        with patch("duplicates.send2trash") as trash:
+            next(b for b in self.app.button if b.label == "확인하고 휴지통으로 이동").click().run()
+        trash.assert_not_called()
+        self.assertFalse(self.app.exception)
+        self.assertTrue(any("파일이 바뀌었거나 사라졌습니다" in item.value for item in self.app.error))
+
 
 if __name__ == "__main__":
     unittest.main()
