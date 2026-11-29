@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -53,6 +54,36 @@ class HistoryAppTests(unittest.TestCase):
             for chart in self.app.get("plotly_chart")
         ]
         return [trace for trace in traces if trace["type"] == "bar"]
+
+    @unittest.skipUnless(shutil.which("rclone"), "Rclone is not installed")
+    def test_real_first_scan_and_rescan_show_added_and_removed_folders(self):
+        removed = self.root / "사라질 폴더"
+        removed.mkdir()
+        (removed / "old.bin").write_bytes(b"x" * 30)
+        self.app.text_input[0].set_value(str(self.root))
+        self.app.button[0].click().run()
+
+        self.assertFalse(self.app.exception)
+        self.assertFalse(self.app.selectbox)
+        self.assertTrue(any("이 폴더의 첫 기록입니다." in item.value for item in self.app.caption))
+
+        (removed / "old.bin").unlink()
+        removed.rmdir()
+        added = self.root / "새 폴더"
+        added.mkdir()
+        (added / "new.bin").write_bytes(b"x" * 60)
+        self.app.button[0].click().run()
+
+        self.assertFalse(self.app.exception)
+        self.assertEqual(self.metrics()["증감"], "+30 B")
+        history_table = next(table.value for table in self.app.dataframe if "상태" in table.value)
+        diff = history_table.set_index("항목")
+        self.assertEqual(
+            tuple(diff.loc["새 폴더"]), ("0 B", "60 B", "+60 B", "새로 생김")
+        )
+        self.assertEqual(
+            tuple(diff.loc["사라질 폴더"]), ("30 B", "0 B", "-30 B", "사라짐")
+        )
 
     def test_select_both_records_and_reset_invalid_before_choice(self):
         first = self.save(self.result(("A/a", 100), ("B/b", 20), ("root", 10)))
