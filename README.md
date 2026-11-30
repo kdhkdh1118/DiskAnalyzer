@@ -1,21 +1,54 @@
 # DiskAnalyzer
 오픈소스 SW 팀 프로젝트 - 디스크 저장 공간 분석 프로그램
 
-## 저장 공간 분석 초안 실행
+## 설치와 실행
 
-Python 3.10 이상과 Rclone이 필요합니다. Rclone을 설치한 뒤 터미널에서
-`rclone version`이 실행되는지 확인하세요.
+Python 3.10 이상, Git, Rclone이 필요합니다.
 
-저장소 폴더에서 다음 명령을 실행합니다.
+### 1. Rclone 설치
+
+Windows에서는 일반 PowerShell에서 다음 명령으로 설치할 수 있습니다.
+
+```powershell
+winget install Rclone.Rclone
+```
+
+설치 후 터미널을 새로 열고 `rclone version`이 실행되는지 확인하세요.
+명령을 찾지 못하면 Rclone 설치 경로가 PATH에 등록되어 있는지 확인합니다.
+다른 운영체제나 수동 설치 방법은 [Rclone 설치 안내](https://rclone.org/install/)를 참고하세요.
+
+### 2. 저장소 받기
 
 ```sh
-python -m pip install -r requirements.txt
-python -m streamlit run app.py
+git clone --branch main https://github.com/kdhkdh1118/DiskAnalyzer.git
+cd DiskAnalyzer
+```
+
+### 3. 패키지 설치와 실행
+
+저장소 폴더에서 가상환경을 만들고 필요한 패키지를 설치합니다.
+아래 명령은 가상환경의 Python을 직접 실행하므로 별도 활성화가 필요 없습니다.
+
+Windows (PowerShell):
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m streamlit run app.py
+```
+
+Linux / macOS:
+
+```sh
+python3 -m venv .venv
+./.venv/bin/python -m pip install -r requirements.txt
+./.venv/bin/python -m streamlit run app.py
 ```
 
 브라우저에서 `http://localhost:8501`을 열고, 이 프로그램을 실행 중인
 컴퓨터의 폴더 경로를 입력한 뒤 **폴더 분석 시작**을 누릅니다.
 선택한 폴더 아래의 파일 수와 파일 크기 합계를 표시합니다.
+실행을 종료하려면 터미널에서 `Ctrl+C`를 누릅니다.
 
 `scanner.scan(폴더 경로)`는 분석 폴더, 파일별 상대경로·크기·수정 시각,
 부분 스캔 여부를 반환합니다. 일반 스캔에서는 파일 해시를 계산하지 않습니다.
@@ -65,8 +98,18 @@ python -m streamlit run app.py
 
 ## 테스트
 
+앱을 실행할 때 사용한 가상환경의 Python으로 실행합니다.
+
+Windows (PowerShell):
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+Linux / macOS:
+
 ```sh
-python -m unittest discover -s tests -v
+./.venv/bin/python -m unittest discover -s tests -v
 ```
 
 빈 폴더, 접근 제한 폴더, 부분 스캔, 집계와 트리맵 제한, 스캔 기록 비교,

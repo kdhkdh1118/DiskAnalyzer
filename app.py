@@ -301,7 +301,7 @@ if result is not None:
         st.session_state.pop("duplicate_result", None)
         st.session_state.pop("duplicate_error", None)
         st.session_state.pop("duplicate_confirmation", None)
-        st.session_state.pop("duplicate_selection", None)
+        st.session_state.duplicate_selection = []
         try:
             with st.spinner("후보 파일의 해시를 계산하는 중…"):
                 st.session_state.duplicate_result = find_duplicates(result)
